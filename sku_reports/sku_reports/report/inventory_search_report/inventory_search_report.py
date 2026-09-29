@@ -667,7 +667,8 @@ def get_sku_metadata(sku_codes):
         "sku_master",
         "breakup_ref",
     ]
-    select_fields = ["name", "modified"]
+    # CANCELLED SKU CHANGE 1: fetch docstatus as well
+    select_fields = ["name", "modified", "docstatus"]
     select_fields.extend([fieldname for fieldname in optional_fields if fieldname in sku_fields])
 
     where_fields = ["name"]
@@ -720,6 +721,18 @@ def get_excluded_items():
     """, as_list=True)
 
     return {r[0] for r in rows}
+
+
+# CANCELLED SKU CHANGE 2: new helper function
+def is_cancelled_sku(sku_info):
+    """True if the SKU is cancelled, either by docstatus or by its Status field."""
+    if not sku_info:
+        return False
+
+    if sku_info.get("docstatus") == 2:
+        return True
+
+    return str(sku_info.get("status") or "").strip().lower() == "cancelled"
 
 
 def get_image_html(img):
@@ -799,6 +812,10 @@ def get_data(filters):
             continue
 
         sku_info = sku_metadata.get(stock_row.sku_code) or frappe._dict()
+
+        # CANCELLED SKU CHANGE 3: skip cancelled SKUs
+        if is_cancelled_sku(sku_info):
+            continue
 
         if not passes_metadata_filters(sku_info, filters, pi_dates):
             continue
