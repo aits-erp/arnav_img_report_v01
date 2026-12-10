@@ -1,9 +1,5 @@
-// Copyright (c) 2026, Sukku and contributors
-// For license information, please see license.txt
-
-// Change "your_app" to your custom app's name
 const PSR_METHOD =
-    "your_app.sku_reports.report.purchase_sales_report.purchase_sales_report.get_report_options";
+    "sku_reports.sku_reports.report.purchase_sales_report.purchase_sales_report.get_report_options";
 
 frappe.query_reports["Purchase Sales Report"] = {
     filters: [
