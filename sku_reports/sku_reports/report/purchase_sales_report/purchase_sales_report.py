@@ -1,32 +1,60 @@
-# Copyright (c) 2026, Sukku and contributors
-# For license information, please see license.txt
-
-# import frappe
-
 import frappe
 from frappe import _
 from frappe.utils import flt
 
-# ---------------------------------------------------------------
-# CHECK THESE NAMES IN SYSTEM CONSOLE (see console script) and
-# change them here if they are different in your system.
-# ---------------------------------------------------------------
-POS_DOCTYPE = "POS"                    # main POS doctype
-POS_CHILD_DOCTYPE = "POS Product Details"  # child table "Product Details"
-POS_DATE_FIELD = "posting_date"        # date field on POS
-POS_BRANCH_FIELD = "branch"            # Branch field on POS (warehouse)
-POS_CHILD_SKU_FIELD = "sku"            # SKU field in Product Details row
-POS_CHILD_QTY_FIELD = "qty"            # Qty field in Product Details row
-
-SKU_DOCTYPE = "SKU"
-SKU_SUPPLIER_FIELD = "supplier"
-SKU_METAL_FIELD = "metal"
-SKU_VALUE_FIELD = "selling_price"
-
-ITEM_METAL_FIELD = "metal"             # Metal field on Item
-
 PURCHASE = "Purchase"
 TOTAL_SALE = "Total Sale"
+
+POS_DOCTYPE = "POS"
+SKU_DOCTYPE = "SKU"
+
+
+# ---------------------------------------------------------------
+# Field names are found automatically by their LABEL, so custom
+# fields like "custom_metal" work without changing the code.
+# ---------------------------------------------------------------
+def find_field(doctype, labels, fieldtypes=None, required=True):
+    meta = frappe.get_meta(doctype)
+    labels = [l.lower() for l in labels]
+    for label in labels:
+        for df in meta.fields:
+            if (df.label or "").strip().lower() == label and (
+                not fieldtypes or df.fieldtype in fieldtypes
+            ):
+                return df
+    # fallback: match on fieldname
+    for label in labels:
+        name = label.replace(" ", "_")
+        for df in meta.fields:
+            if df.fieldname in (name, "custom_" + name) and (
+                not fieldtypes or df.fieldtype in fieldtypes
+            ):
+                return df
+    if required:
+        frappe.throw(_("Field {0} not found in {1}").format(" / ".join(labels), doctype))
+    return None
+
+
+def get_config():
+    pos_table = find_field(POS_DOCTYPE, ["Product Details"], ["Table"])
+    child = pos_table.options
+
+    pos_date = find_field(
+        POS_DOCTYPE, ["Posting Date", "Date", "Bill Date", "Invoice Date"],
+        ["Date", "Datetime"], required=False,
+    )
+
+    return frappe._dict({
+        "item_metal": find_field("Item", ["Metal"]).fieldname,
+        "pos_child": child,
+        "pos_date": pos_date.fieldname if pos_date else "creation",
+        "pos_branch": find_field(POS_DOCTYPE, ["Branch"]).fieldname,
+        "child_sku": find_field(child, ["SKU"]).fieldname,
+        "child_qty": find_field(child, ["Qty", "Quantity"]).fieldname,
+        "sku_supplier": find_field(SKU_DOCTYPE, ["Supplier"]).fieldname,
+        "sku_metal": find_field(SKU_DOCTYPE, ["Metal"]).fieldname,
+        "sku_value": find_field(SKU_DOCTYPE, ["Selling Price"]).fieldname,
+    })
 
 
 def execute(filters=None):
@@ -45,15 +73,15 @@ def get_columns():
 
 
 def get_data(filters):
+    cfg = get_config()
     report_for = filters.get("report_for") or PURCHASE
 
     if report_for == PURCHASE:
-        rows = get_purchase_rows(filters)
+        rows = get_purchase_rows(filters, cfg)
     elif report_for == TOTAL_SALE:
-        rows = get_sale_rows(filters)
+        rows = get_sale_rows(filters, cfg)              # all warehouses together
     else:
-        # any other option = a warehouse / branch name
-        rows = get_sale_rows(filters, branch=report_for)
+        rows = get_sale_rows(filters, cfg, branch=report_for)  # one warehouse
 
     total_value = sum(flt(r.value) for r in rows)
 
@@ -69,8 +97,8 @@ def get_data(filters):
     return data
 
 
-def get_purchase_rows(filters):
-    """Purchase Invoice -> Items -> Item.metal"""
+def get_purchase_rows(filters, cfg):
+    """Purchase Invoice -> Items -> Item metal"""
     return frappe.db.sql(f"""
         SELECT
             pi.supplier_name AS vendor,
@@ -82,33 +110,33 @@ def get_purchase_rows(filters):
         WHERE pi.docstatus = 1
           AND pi.is_return = 0
           AND pi.posting_date BETWEEN %(from_date)s AND %(to_date)s
-          AND it.`{ITEM_METAL_FIELD}` = %(metal)s
+          AND it.`{cfg.item_metal}` = %(metal)s
         GROUP BY pi.supplier_name
         ORDER BY value DESC
     """, filters, as_dict=True)
 
 
-def get_sale_rows(filters, branch=None):
-    """POS -> Product Details -> SKU (supplier, metal, selling_price)"""
+def get_sale_rows(filters, cfg, branch=None):
+    """POS -> Product Details -> SKU (supplier, metal, selling price)"""
     values = dict(filters)
     branch_condition = ""
     if branch:
-        branch_condition = f"AND pos.`{POS_BRANCH_FIELD}` = %(branch)s"
+        branch_condition = f"AND pos.`{cfg.pos_branch}` = %(branch)s"
         values["branch"] = branch
 
     return frappe.db.sql(f"""
         SELECT
-            COALESCE(sup.supplier_name, sku.`{SKU_SUPPLIER_FIELD}`) AS vendor,
-            SUM(pd.`{POS_CHILD_QTY_FIELD}`) AS qty,
-            SUM(sku.`{SKU_VALUE_FIELD}`) AS value
-        FROM `tab{POS_CHILD_DOCTYPE}` pd
+            COALESCE(sup.supplier_name, sku.`{cfg.sku_supplier}`) AS vendor,
+            SUM(pd.`{cfg.child_qty}`) AS qty,
+            SUM(sku.`{cfg.sku_value}`) AS value
+        FROM `tab{cfg.pos_child}` pd
         INNER JOIN `tab{POS_DOCTYPE}` pos
             ON pos.name = pd.parent AND pd.parenttype = '{POS_DOCTYPE}'
-        INNER JOIN `tab{SKU_DOCTYPE}` sku ON sku.name = pd.`{POS_CHILD_SKU_FIELD}`
-        LEFT JOIN `tabSupplier` sup ON sup.name = sku.`{SKU_SUPPLIER_FIELD}`
+        INNER JOIN `tab{SKU_DOCTYPE}` sku ON sku.name = pd.`{cfg.child_sku}`
+        LEFT JOIN `tabSupplier` sup ON sup.name = sku.`{cfg.sku_supplier}`
         WHERE pos.docstatus = 1
-          AND pos.`{POS_DATE_FIELD}` BETWEEN %(from_date)s AND %(to_date)s
-          AND sku.`{SKU_METAL_FIELD}` = %(metal)s
+          AND DATE(pos.`{cfg.pos_date}`) BETWEEN %(from_date)s AND %(to_date)s
+          AND sku.`{cfg.sku_metal}` = %(metal)s
           {branch_condition}
         GROUP BY vendor
         ORDER BY value DESC
@@ -117,11 +145,12 @@ def get_sale_rows(filters, branch=None):
 
 @frappe.whitelist()
 def get_report_options():
-    """Purchase, Total Sale + every branch/warehouse used in POS"""
+    """Purchase, Total Sale + every warehouse/branch used in POS"""
+    cfg = get_config()
     branches = frappe.db.sql_list(f"""
-        SELECT DISTINCT `{POS_BRANCH_FIELD}`
+        SELECT DISTINCT `{cfg.pos_branch}`
         FROM `tab{POS_DOCTYPE}`
-        WHERE docstatus = 1 AND IFNULL(`{POS_BRANCH_FIELD}`, '') != ''
-        ORDER BY `{POS_BRANCH_FIELD}`
+        WHERE docstatus = 1 AND IFNULL(`{cfg.pos_branch}`, '') != ''
+        ORDER BY `{cfg.pos_branch}`
     """)
     return [PURCHASE, TOTAL_SALE] + branches
