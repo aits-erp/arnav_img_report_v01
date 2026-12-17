@@ -1,17 +1,15 @@
 # # Copyright (c) 2026, Sukku and contributors
 # # For license information, please see license.txt
 
-# # import frappe
-
-# # Copyright (c) 2026
 # # CRM Report For LEAD OPPO & POS - one Script Report that shows Lead, Opportunity or POS data
-# # depending on the "Document Type" filter. Columns change with the selection.
+# # depending on the "Document Type" filter (Lead, Opportunity, POS or
+# # Calculation Data). Columns change with the selection.
 
 # import re
 
 # import frappe
 # from frappe import _
-# from frappe.utils import getdate
+# from frappe.utils import fmt_money, getdate
 
 # # ---------------------------------------------------------------------------
 # # Change these two if your POS doctype / child table have different names
@@ -172,9 +170,10 @@
 # 		"Lead": get_lead_report,
 # 		"Opportunity": get_opportunity_report,
 # 		"POS": get_pos_report,
+# 		"Calculation Data": get_calculation_report,
 # 	}
 # 	if document_type not in builders:
-# 		frappe.throw(_("Please select Lead, Opportunity or POS"))
+# 		frappe.throw(_("Please select Lead, Opportunity, POS or Calculation Data"))
 
 # 	columns, data, missing = builders[document_type](filters)
 
@@ -183,7 +182,9 @@
 # 		message = _("These columns were not found on your site and are left blank: {0}").format(
 # 			", ".join(missing)
 # 		)
-# 	return columns, data, message
+# 	# Calculation Data has its own Total row, so Frappe's automatic total row is skipped there
+# 	skip_total_row = document_type == "Calculation Data"
+# 	return columns, data, message, None, None, skip_total_row
 
 
 # # ---------------------------------------------------------------------------
@@ -289,6 +290,95 @@
 # 		as_dict=True,
 # 	)
 # 	return columns, data, missing
+
+
+# # ---------------------------------------------------------------------------
+# # Calculation Data (same numbers as the CRM dashboard page)
+# # ---------------------------------------------------------------------------
+# DASHBOARD_MODULE = "sku_reports"
+
+
+# def get_dashboard_numbers(filters):
+# 	app = frappe.db.get_value("Module Def", DASHBOARD_MODULE, "app_name")
+# 	path = f"{app}.{frappe.scrub(DASHBOARD_MODULE)}.page.crm_dashboard.crm_dashboard.get_dashboard_data"
+# 	try:
+# 		get_data = frappe.get_attr(path)
+# 	except (ImportError, AttributeError):
+# 		frappe.throw(_("Calculation Data needs the crm-dashboard page installed ({0})").format(path))
+# 	return get_data(filters.from_date, filters.to_date)
+
+
+# def get_calculation_report(filters):
+# 	d = get_dashboard_numbers(filters)
+# 	k, t = d["kpi"], d["totals"]
+# 	count = lambda v: fmt_money(v, 0)
+# 	money = lambda v: fmt_money(v, 2, "INR")
+
+# 	columns = [
+# 		{"label": _("Funnel Stage / Source Name"), "fieldname": "label", "fieldtype": "Data", "width": 240},
+# 		{"label": _("Volume"), "fieldname": "volume", "fieldtype": "Data", "width": 150},
+# 		{"label": _("Conversion Rate"), "fieldname": "conversion_rate", "fieldtype": "Percent", "width": 120},
+# 		{"label": _("Notes"), "fieldname": "notes", "fieldtype": "Data", "width": 290},
+# 		{"label": _("Leads Count"), "fieldname": "leads_count", "fieldtype": "Int", "width": 110},
+# 		{"label": _("Opportunities Count"), "fieldname": "opportunities_count", "fieldtype": "Int", "width": 140},
+# 		{"label": _("Unique POS Transactions"), "fieldname": "unique_pos", "fieldtype": "Int", "width": 160},
+# 		{"label": _("Total Revenue"), "fieldname": "total_revenue", "fieldtype": "Currency", "width": 140},
+# 		{"label": _("Net Revenue"), "fieldname": "net_revenue", "fieldtype": "Currency", "width": 140},
+# 		{"label": _("Average Order"), "fieldname": "average_order", "fieldtype": "Currency", "width": 130},
+# 		{"label": _("% Share of Revenue"), "fieldname": "share", "fieldtype": "Percent", "width": 140},
+# 		{"label": _("POS / Opp"), "fieldname": "pos_opp", "fieldtype": "Percent", "width": 100},
+# 	]
+
+# 	data = [
+# 		{"label": _("Funnel Stage"), "bold": 1},
+# 		{
+# 			"label": _("Total Leads"), "volume": count(k["leads"]),
+# 			"conversion_rate": 100 if k["leads"] else 0, "notes": _("Unique Lead IDs"),
+# 		},
+# 		{
+# 			"label": _("Total Opportunities"), "volume": count(k["opps"]),
+# 			"conversion_rate": k["lead_to_opp"],
+# 			"notes": _("{0}% Lead-to-Opp ({1} matched leads)").format(k["lead_to_opp"], k["lead_to_opp_count"]),
+# 		},
+# 		{
+# 			"label": _("Unique POS Sales"), "volume": count(k["pos"]),
+# 			"conversion_rate": k["lead_to_pos"],
+# 			"notes": _("{0}% Lead-to-POS ({1} matched leads)").format(k["lead_to_pos"], k["lead_to_pos_count"]),
+# 		},
+# 		{
+# 			"label": _("Total Revenue (with GST)"), "volume": money(k["revenue"]),
+# 			"conversion_rate": k["opp_to_pos"],
+# 			"notes": _("{0}% Opp-to-POS ({1} matched opps)").format(k["opp_to_pos"], k["opp_to_pos_count"]),
+# 		},
+# 		{},
+# 		{"label": _("Source Name"), "bold": 1},
+# 	]
+
+# 	for s in d["sources"]:
+# 		data.append({
+# 			"label": _(s["source"]),
+# 			"leads_count": s["leads"],
+# 			"opportunities_count": s["opps"],
+# 			"unique_pos": s["pos"],
+# 			"total_revenue": s["revenue"],
+# 			"net_revenue": s["net"],
+# 			"average_order": s["aov"],
+# 			"share": s["share"],
+# 			"pos_opp": s["pos_opp"],
+# 		})
+
+# 	data.append({
+# 		"label": _("Total"), "bold": 1,
+# 		"leads_count": t["leads"],
+# 		"opportunities_count": t["opps"],
+# 		"unique_pos": t["pos"],
+# 		"total_revenue": t["revenue"],
+# 		"net_revenue": t["net"],
+# 		"average_order": t["aov"],
+# 		"share": 100 if t["revenue"] else 0,
+# 		"pos_opp": t["pos_opp"],
+# 	})
+# 	return columns, data, []
 
 
 # # ---------------------------------------------------------------------------
@@ -415,8 +505,6 @@
 # 		else:
 # 			selects.append(f"{alias}.`{fieldname}` AS `{key}`")
 # 	return columns, selects, missing
-
-
 
 
 # Copyright (c) 2026, Sukku and contributors
